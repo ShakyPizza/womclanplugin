@@ -32,7 +32,7 @@ class WomClanCache
 	@Inject
 	WomClanCache(Gson gson)
 	{
-		this(new File(RuneLite.CACHE_DIR, "wom-clan-stats").toPath(), gson);
+		this(new File(RuneLite.RUNELITE_DIR, "wom-clan-stats").toPath(), gson);
 	}
 
 	WomClanCache(Path directory, Gson gson)
