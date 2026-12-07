@@ -58,10 +58,16 @@ class WomClanCache
 				members,
 				parseHistory(record.achievementsBody, WomApiClient::parseAchievements),
 				parseHistory(record.activityBody, WomApiClient::parseActivity),
-				parseHistory(record.nameChangesBody, WomApiClient::parseNameChanges)
+				parseHistory(record.nameChangesBody, WomApiClient::parseNameChanges),
+				loadGains(groupId)
 			);
-			long oldestHistoryMs = oldestPresent(
-				record.achievementsAtMs, record.activityAtMs, record.nameChangesAtMs);
+			// An unreadable feed counts as missing, so it is fetched again rather than trusted.
+			boolean historyComplete = data.getAchievements().isAvailable()
+				&& data.getActivity().isAvailable()
+				&& data.getNameChanges().isAvailable();
+			long oldestHistoryMs = historyComplete
+				? oldestPresent(record.achievementsAtMs, record.activityAtMs, record.nameChangesAtMs)
+				: 0;
 			return new CachedClan(data, record.groupAtMs, oldestHistoryMs);
 		}
 		catch (IOException | RuntimeException e)
@@ -76,7 +82,7 @@ class WomClanCache
 		Record record = readOrNew(groupId);
 		record.groupBody = body;
 		record.groupAtMs = nowMs;
-		write(groupId, record);
+		write(file(groupId), groupId, record);
 	}
 
 	synchronized void storeAchievements(int groupId, String body, long nowMs)
@@ -84,7 +90,7 @@ class WomClanCache
 		Record record = readOrNew(groupId);
 		record.achievementsBody = body;
 		record.achievementsAtMs = nowMs;
-		write(groupId, record);
+		write(file(groupId), groupId, record);
 	}
 
 	synchronized void storeActivity(int groupId, String body, long nowMs)
@@ -92,7 +98,7 @@ class WomClanCache
 		Record record = readOrNew(groupId);
 		record.activityBody = body;
 		record.activityAtMs = nowMs;
-		write(groupId, record);
+		write(file(groupId), groupId, record);
 	}
 
 	synchronized void storeNameChanges(int groupId, String body, long nowMs)
@@ -100,7 +106,45 @@ class WomClanCache
 		Record record = readOrNew(groupId);
 		record.nameChangesBody = body;
 		record.nameChangesAtMs = nowMs;
-		write(groupId, record);
+		write(file(groupId), groupId, record);
+	}
+
+	/**
+	 * Gains are kept apart from the other feeds, and already reduced to the figures shown: the raw
+	 * response carries every metric for every member and runs to megabytes for a large clan.
+	 */
+	synchronized void storeGains(int groupId, java.util.List<WomGain> gains, long nowMs)
+	{
+		GainsRecord record = new GainsRecord();
+		record.fetchedAtMs = nowMs;
+		record.entries = gains;
+		write(gainsFile(groupId), groupId, record);
+	}
+
+	private WomGains loadGains(int groupId)
+	{
+		Path file = gainsFile(groupId);
+		if (!Files.isRegularFile(file))
+		{
+			return WomGains.pending();
+		}
+
+		try
+		{
+			GainsRecord record = gson.fromJson(
+				new String(Files.readAllBytes(file), StandardCharsets.UTF_8), GainsRecord.class);
+			if (record == null || record.entries == null || record.entries.stream().anyMatch(
+				gain -> gain == null || gain.getUsername() == null || gain.getDisplayName() == null))
+			{
+				return WomGains.pending();
+			}
+			return WomGains.loaded(record.entries, record.fetchedAtMs);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("WOM Clan Stats: ignoring unreadable gains cache for group {}: {}", groupId, e.getMessage());
+			return WomGains.pending();
+		}
 	}
 
 	private Record readOrNew(int groupId)
@@ -128,7 +172,7 @@ class WomClanCache
 		}
 	}
 
-	private void write(int groupId, Record record)
+	private void write(Path target, int groupId, Object record)
 	{
 		try
 		{
@@ -137,12 +181,12 @@ class WomClanCache
 			Files.write(temporary, gson.toJson(record).getBytes(StandardCharsets.UTF_8));
 			try
 			{
-				Files.move(temporary, file(groupId), StandardCopyOption.ATOMIC_MOVE,
+				Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE,
 					StandardCopyOption.REPLACE_EXISTING);
 			}
 			catch (AtomicMoveNotSupportedException e)
 			{
-				Files.move(temporary, file(groupId), StandardCopyOption.REPLACE_EXISTING);
+				Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
 			}
 		}
 		catch (IOException e)
@@ -157,9 +201,27 @@ class WomClanCache
 		return directory.resolve("group-" + groupId + ".json");
 	}
 
-	private static <T> WomHistory<T> parseHistory(String body, Parser<T> parser) throws IOException
+	private Path gainsFile(int groupId)
 	{
-		return body == null || body.isEmpty() ? WomHistory.pending() : WomHistory.loaded(parser.parse(body));
+		return directory.resolve("group-" + groupId + "-gains.json");
+	}
+
+	/** One bad feed must not take the member list and the other feeds down with it. */
+	private static <T> WomHistory<T> parseHistory(String body, Parser<T> parser)
+	{
+		if (body == null || body.isEmpty())
+		{
+			return WomHistory.pending();
+		}
+		try
+		{
+			return WomHistory.loaded(parser.parse(body));
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("WOM Clan Stats: ignoring unreadable cached feed: {}", e.getMessage());
+			return WomHistory.pending();
+		}
 	}
 
 	private static long oldestPresent(long first, long second, long third)
@@ -188,6 +250,12 @@ class WomClanCache
 		{
 			return historyCachedAtMs <= 0 || nowMs - historyCachedAtMs >= HISTORY_MAX_AGE_MS;
 		}
+	}
+
+	private static class GainsRecord
+	{
+		private long fetchedAtMs;
+		private java.util.List<WomGain> entries;
 	}
 
 	private static class Record

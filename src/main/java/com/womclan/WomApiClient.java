@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 @Slf4j
 public class WomApiClient
@@ -23,6 +24,8 @@ public class WomApiClient
 	private static final String API_BASE = "https://api.wiseoldman.net/v2";
 	/** How many history entries each optional section fetches. The UI names this, so it is shared. */
 	static final int HISTORY_LIMIT = 50;
+	/** WOM takes several seconds to assemble gains for a large clan, close to the default limit. */
+	private static final int GAINS_TIMEOUT_SECONDS = 30;
 
 	@Inject
 	private OkHttpClient okHttpClient;
@@ -47,19 +50,21 @@ public class WomApiClient
 	public WomClanData fetchClanData(int groupId) throws IOException
 	{
 		String body = fetchBody(API_BASE + "/groups/" + groupId, "group " + groupId);
-		long now = System.currentTimeMillis();
-		cache.storeGroup(groupId, body, now);
-		List<WomMember> members = parseMembers(body);
+		// Parse before caching, so a bad response can never replace the last good one.
+		List<WomMember> members = parse("group " + groupId, () -> parseMembers(body));
+		WomClanInfo info = parse("group " + groupId, () -> parseClanInfo(body, members));
+		cache.storeGroup(groupId, body, System.currentTimeMillis());
 		WomClanCache.CachedClan cached = cache.load(groupId);
 
 		log.debug("Fetched {} members for group {}", members.size(), groupId);
 		return new WomClanData(
 			groupId,
-			parseClanInfo(body, members),
+			info,
 			members,
 			cached == null ? WomHistory.pending() : cached.getData().getAchievements(),
 			cached == null ? WomHistory.pending() : cached.getData().getActivity(),
-			cached == null ? WomHistory.pending() : cached.getData().getNameChanges()
+			cached == null ? WomHistory.pending() : cached.getData().getNameChanges(),
+			cached == null ? WomGains.pending() : cached.getData().getWeeklyGains()
 		);
 	}
 
@@ -75,31 +80,49 @@ public class WomApiClient
 	 */
 	WomClanData fetchClanHistory(int groupId, WomClanData base) throws IOException
 	{
-		WomHistory<WomAchievement> achievements = fetchHistory(groupId, "achievements", () ->
+		WomHistory<WomAchievement> achievements = fetchHistory(groupId, "achievements", base.getAchievements(), () ->
 		{
 			String body = fetchBody(API_BASE + "/groups/" + groupId + "/achievements?limit=" + HISTORY_LIMIT,
 				"group achievements " + groupId);
+			List<WomAchievement> parsed = parse("group achievements " + groupId, () -> parseAchievements(body));
 			cache.storeAchievements(groupId, body, System.currentTimeMillis());
-			return parseAchievements(body);
+			return parsed;
 		});
 
-		WomHistory<WomGroupActivity> activity = fetchHistory(groupId, "activity", () ->
+		WomHistory<WomGroupActivity> activity = fetchHistory(groupId, "activity", base.getActivity(), () ->
 		{
 			String body = fetchBody(API_BASE + "/groups/" + groupId + "/activity?limit=" + HISTORY_LIMIT,
 				"group activity " + groupId);
+			List<WomGroupActivity> parsed = parse("group activity " + groupId, () -> parseActivity(body));
 			cache.storeActivity(groupId, body, System.currentTimeMillis());
-			return parseActivity(body);
+			return parsed;
 		});
 
-		WomHistory<WomNameChange> nameChanges = fetchHistory(groupId, "name changes", () ->
+		WomHistory<WomNameChange> nameChanges = fetchHistory(groupId, "name changes", base.getNameChanges(), () ->
 		{
 			String body = fetchBody(API_BASE + "/groups/" + groupId + "/name-changes?limit=" + HISTORY_LIMIT,
 				"group name changes " + groupId);
+			List<WomNameChange> parsed = parse("group name changes " + groupId, () -> parseNameChanges(body));
 			cache.storeNameChanges(groupId, body, System.currentTimeMillis());
-			return parseNameChanges(body);
+			return parsed;
 		});
 
-		return new WomClanData(groupId, base.getInfo(), base.getMembers(), achievements, activity, nameChanges);
+		return new WomClanData(groupId, base.getInfo(), base.getMembers(), achievements, activity, nameChanges,
+			base.getWeeklyGains());
+	}
+
+	/** Fetches every member's gains over the past week, which WOM serves as a single request. */
+	WomGains fetchWeeklyGains(int groupId) throws IOException
+	{
+		String context = "weekly gains for group " + groupId;
+		OkHttpClient patient = okHttpClient.newBuilder()
+			.readTimeout(GAINS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+			.build();
+		String body = fetchBody(patient, API_BASE + "/groups/" + groupId + "/bulk-gained?period=week", context);
+		List<WomGain> gains = parse(context, () -> parseGains(body));
+		long now = System.currentTimeMillis();
+		cache.storeGains(groupId, gains, now);
+		return WomGains.loaded(gains, now);
 	}
 
 	WomRateLimitStatus rateLimitStatus()
@@ -164,7 +187,8 @@ public class WomApiClient
 	 * showing without them — but a failure is recorded rather than flattened into an empty list, so
 	 * the UI can tell "could not load" apart from "nothing happened recently".
 	 */
-	private <T> WomHistory<T> fetchHistory(int groupId, String noun, HistoryFetch<T> fetch) throws IOException
+	private <T> WomHistory<T> fetchHistory(int groupId, String noun, WomHistory<T> previous, HistoryFetch<T> fetch)
+		throws IOException
 	{
 		try
 		{
@@ -179,7 +203,7 @@ public class WomApiClient
 				throw e;
 			}
 			log.warn("WOM Clan Stats: failed to fetch {} for group {}: {}", noun, groupId, e.getMessage());
-			return WomHistory.unavailable(e.getMessage());
+			return previous.afterFailure(e.getMessage());
 		}
 	}
 
@@ -189,12 +213,37 @@ public class WomApiClient
 		List<T> run() throws IOException;
 	}
 
+	/**
+	 * Runs a parser, reporting a malformed body as the I/O failure it is. Gson signals bad input
+	 * with unchecked exceptions, which would otherwise escape the callers' failure handling.
+	 */
+	private static <T> T parse(String context, ResponseParser<T> parser) throws IOException
+	{
+		try
+		{
+			return parser.parse();
+		}
+		catch (RuntimeException e)
+		{
+			throw new IOException("Unreadable response from WOM API for " + context, e);
+		}
+	}
+
+	@FunctionalInterface
+	private interface ResponseParser<T>
+	{
+		T parse() throws IOException;
+	}
+
 	static List<WomMember> parseMembers(String body) throws IOException
 	{
 		JsonObject root = new JsonParser().parse(body).getAsJsonObject();
-		JsonArray memberships = root.has("memberships") && root.get("memberships").isJsonArray()
-			? root.getAsJsonArray("memberships")
-			: new JsonArray();
+		// An empty clan still sends an empty array, so a missing one means this is not a group.
+		if (!root.has("memberships") || !root.get("memberships").isJsonArray())
+		{
+			throw new IOException("WOM group response has no member list");
+		}
+		JsonArray memberships = root.getAsJsonArray("memberships");
 
 		List<WomMember> members = new ArrayList<>();
 		for (JsonElement elem : memberships)
@@ -231,7 +280,7 @@ public class WomApiClient
 				? player.get("ehb").getAsDouble()
 				: 0.0;
 
-			members.add(new WomMember(displayName, role, totalXp, ehp, ehb));
+			members.add(new WomMember(displayName, role, totalXp, ehp, ehb, player.get("username").getAsString()));
 		}
 
 		return members;
@@ -340,7 +389,59 @@ public class WomApiClient
 		return nameChanges;
 	}
 
+	static List<WomGain> parseGains(String body) throws IOException
+	{
+		JsonArray root = new JsonParser().parse(body).getAsJsonArray();
+
+		List<WomGain> gains = new ArrayList<>();
+		for (JsonElement elem : root)
+		{
+			JsonObject obj = elem.getAsJsonObject();
+			String displayName = readPlayerDisplayName(obj);
+			if (displayName == null)
+			{
+				continue;
+			}
+			if (!obj.has("data") || !obj.get("data").isJsonArray())
+			{
+				throw new IOException("WOM gains response has no metrics");
+			}
+
+			long xp = 0L;
+			double ehp = 0.0;
+			double ehb = 0.0;
+			for (JsonElement metricElem : obj.getAsJsonArray("data"))
+			{
+				JsonObject metric = metricElem.getAsJsonObject();
+				switch (readString(metric, "metric", ""))
+				{
+					case "overall":
+						xp = Math.max(0L, readLong(metric, "gained", 0L));
+						break;
+					case "ehp":
+						ehp = Math.max(0.0, readDouble(metric, "gained"));
+						break;
+					case "ehb":
+						ehb = Math.max(0.0, readDouble(metric, "gained"));
+						break;
+					default:
+						break;
+				}
+			}
+
+			String username = obj.getAsJsonObject("player").get("username").getAsString();
+			gains.add(new WomGain(username, displayName, xp, ehp, ehb));
+		}
+
+		return gains;
+	}
+
 	private String fetchBody(String url, String context) throws IOException
+	{
+		return fetchBody(okHttpClient, url, context);
+	}
+
+	private String fetchBody(OkHttpClient client, String url, String context) throws IOException
 	{
 		long now = System.currentTimeMillis();
 		if (rateLimitStatus.getRetryAtMs() > now)
@@ -353,7 +454,7 @@ public class WomApiClient
 			.header("User-Agent", "WomClanStats-RuneLitePlugin/1.0")
 			.build();
 
-		try (Response response = okHttpClient.newCall(request).execute())
+		try (Response response = client.newCall(request).execute())
 		{
 			captureRateLimit(response, System.currentTimeMillis());
 			if (!response.isSuccessful())
@@ -441,6 +542,13 @@ public class WomApiClient
 		return obj.has(field) && !obj.get(field).isJsonNull()
 			? obj.get(field).getAsLong()
 			: defaultValue;
+	}
+
+	private static double readDouble(JsonObject obj, String field)
+	{
+		return obj.has(field) && !obj.get(field).isJsonNull()
+			? obj.get(field).getAsDouble()
+			: 0.0;
 	}
 
 	private static Instant readInstant(JsonObject obj, String field)

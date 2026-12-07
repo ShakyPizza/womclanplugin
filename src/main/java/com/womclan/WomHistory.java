@@ -46,8 +46,22 @@ class WomHistory<T>
 		return new WomHistory<>(Status.UNAVAILABLE, Collections.emptyList(), error);
 	}
 
+	/** A failed refresh keeps entries that were already loaded, marked as stale. */
+	WomHistory<T> afterFailure(String failure)
+	{
+		return status == Status.LOADED
+			? new WomHistory<>(Status.LOADED, entries, failure)
+			: unavailable(failure);
+	}
+
 	boolean isAvailable()
 	{
 		return status == Status.LOADED;
+	}
+
+	/** Loaded entries that the most recent refresh failed to replace. */
+	boolean isStale()
+	{
+		return status == Status.LOADED && error != null;
 	}
 }

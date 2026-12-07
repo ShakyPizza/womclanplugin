@@ -16,10 +16,12 @@ import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @Slf4j
 @PluginDescriptor(
@@ -33,6 +35,7 @@ public class WomClanPlugin extends Plugin
 	private static final String NETWORK_STATE_GROUP = "womclan.network";
 	private static final String MANUAL_ALLOWED_AT_KEY = "manualAllowedAt";
 	private static final String SERVER_RETRY_AT_KEY = "serverRetryAt";
+	private static final String RATE_LIMITED = "WOM rate limit reached; try again in a few minutes";
 
 	@Inject
 	private ClientToolbar clientToolbar;
@@ -56,6 +59,12 @@ public class WomClanPlugin extends Plugin
 	}
 
 	private final WomSyncState syncState = new WomSyncState();
+
+	/** Held while replacing {@link #currentData}, so a group change cannot interleave with it. */
+	private final Object dataLock = new Object();
+
+	/** The generation with a gains request queued or running, or -1. */
+	private final AtomicInteger gainsPending = new AtomicInteger(-1);
 
 	private volatile WomClanPanel panel;
 	private NavigationButton navButton;
@@ -99,6 +108,16 @@ public class WomClanPlugin extends Plugin
 
 		clientToolbar.removeNavigation(navButton);
 
+		// Orphan anything still in flight, and free claims held by tasks that will now never run.
+		synchronized (dataLock)
+		{
+			syncState.reset();
+			syncState.release();
+			currentData = null;
+			historyCachedAtMs = 0;
+		}
+		gainsPending.set(-1);
+
 		if (panel != null)
 		{
 			panel.shutdown();
@@ -119,16 +138,17 @@ public class WomClanPlugin extends Plugin
 		boolean groupChanged = "groupId".equals(event.getKey());
 		if (groupChanged)
 		{
-			syncState.reset();
-			currentData = null;
-			historyCachedAtMs = 0;
 			WomClanCache.CachedClan cached = isGroupConfigured()
 				? apiClient.loadCachedClanData(config.groupId()) : null;
-			if (cached != null)
+			synchronized (dataLock)
 			{
-				currentData = cached.getData();
-				historyCachedAtMs = cached.getHistoryCachedAtMs();
-				syncState.recordCached(cached.getGroupCachedAtMs());
+				syncState.reset();
+				currentData = cached == null ? null : cached.getData();
+				historyCachedAtMs = cached == null ? 0 : cached.getHistoryCachedAtMs();
+				if (cached != null)
+				{
+					syncState.recordCached(cached.getGroupCachedAtMs());
+				}
 			}
 			onPanel(panel ->
 			{
@@ -147,9 +167,12 @@ public class WomClanPlugin extends Plugin
 
 		// scheduleAutoRefresh fetches straight away when it is enabled. With it turned off, a group
 		// change still deserves one fetch, so setup does not hand back an empty panel.
-		if (groupChanged && isGroupConfigured() && !config.autoRefresh())
+		// Queued rather than claimed here: a request for the previous group may still be running,
+		// and the executor runs this one after it.
+		if (groupChanged && isGroupConfigured() && !config.autoRefresh()
+			&& executor != null && !executor.isShutdown())
 		{
-			requestManualSync();
+			executor.submit(this::autoFetch);
 		}
 	}
 
@@ -182,10 +205,43 @@ public class WomClanPlugin extends Plugin
 			return;
 		}
 
+		int generation = syncState.generation();
+		if (syncStatus().getServerBackoffRemainingMs() > 0)
+		{
+			// Say so, instead of leaving the tabs reading "Loading" for a request never made.
+			replaceData(generation, data -> data.withHistoryFailure(RATE_LIMITED));
+			return;
+		}
+
 		if (syncState.beginAutoFetch(now))
 		{
-			executor.submit(() -> fetchHistoryAndUpdate(base));
+			executor.submit(this::fetchHistoryAndUpdate);
 			onPanel(WomClanPanel::refreshSyncStatus);
+		}
+	}
+
+	/** Loads weekly gains on demand when their tab is on screen. */
+	void requestGainsSync()
+	{
+		WomClanData base = currentData;
+		if (base == null || executor == null || executor.isShutdown()
+			|| !base.getWeeklyGains().needsRefresh(System.currentTimeMillis()))
+		{
+			return;
+		}
+
+		int generation = syncState.generation();
+		if (syncStatus().getServerBackoffRemainingMs() > 0)
+		{
+			replaceData(generation, data -> data.withWeeklyGains(data.getWeeklyGains().afterFailure(RATE_LIMITED)));
+			return;
+		}
+
+		// Not part of the shared fetch gate: the single-threaded executor already queues it behind
+		// whatever is running, whereas being refused would strand the tab on "Loading".
+		if (gainsPending.getAndSet(generation) != generation)
+		{
+			executor.submit(() -> fetchGainsAndUpdate(generation));
 		}
 	}
 
@@ -247,6 +303,8 @@ public class WomClanPlugin extends Plugin
 
 	private void fetchAndUpdate()
 	{
+		// Read before the group id, so a change between the two is seen as superseding this fetch.
+		int generation = syncState.generation();
 		int groupId = config.groupId();
 
 		if (groupId <= 0)
@@ -261,26 +319,41 @@ public class WomClanPlugin extends Plugin
 		try
 		{
 			WomClanData clanData = apiClient.fetchClanData(groupId);
-			currentData = clanData;
 			WomClanCache.CachedClan cached = apiClient.loadCachedClanData(groupId);
-			historyCachedAtMs = cached == null ? 0 : cached.getHistoryCachedAtMs();
-			syncState.recordSuccess(System.currentTimeMillis());
+			synchronized (dataLock)
+			{
+				if (!syncState.recordSuccess(generation, System.currentTimeMillis()))
+				{
+					return;
+				}
+				currentData = clanData;
+				historyCachedAtMs = cached == null ? 0 : cached.getHistoryCachedAtMs();
+			}
 			onPanel(p ->
 			{
-				p.updateClanData(clanData);
-				// Opening Details during this fetch could not claim the shared request gate. Once
-				// overview loading finishes, satisfy that still-visible window on demand.
-				if (p.isDetailsVisible())
+				if (!syncState.isCurrent(generation))
 				{
-					requestHistorySync();
+					return;
 				}
+				p.updateClanData(currentData);
+				requestVisibleDetails(p);
 			});
 		}
-		catch (IOException e)
+		catch (IOException | RuntimeException e)
 		{
-			log.warn("WOM Clan Stats: failed to fetch group {}: {}", groupId, e.getMessage());
-			syncState.recordFailure(e.getMessage());
-			onPanel(p -> p.showError(e.getMessage()));
+			log.warn("WOM Clan Stats: failed to fetch group {}: {}", groupId, e.toString());
+			String message = describe(e);
+			if (syncState.recordFailure(generation, message))
+			{
+				onPanel(p ->
+				{
+					if (syncState.isCurrent(generation))
+					{
+						p.showError(message);
+						requestVisibleDetails(p);
+					}
+				});
+			}
 		}
 		finally
 		{
@@ -288,34 +361,107 @@ public class WomClanPlugin extends Plugin
 		}
 	}
 
-	private void fetchHistoryAndUpdate(WomClanData requestedBase)
+	/**
+	 * Details may be open and waiting on feeds that are stale or missing. Asked after a failed
+	 * refresh too, so an open tab ends up with an answer instead of reading "Loading" forever.
+	 */
+	private void requestVisibleDetails(WomClanPanel current)
 	{
+		if (current.isDetailsVisible())
+		{
+			requestHistorySync();
+		}
+		if (current.isGainsVisible())
+		{
+			requestGainsSync();
+		}
+	}
+
+	private void fetchHistoryAndUpdate()
+	{
+		int generation = syncState.generation();
 		try
 		{
 			WomClanData latest = currentData;
-			if (latest == null || latest.getGroupId() != requestedBase.getGroupId())
+			if (latest == null)
 			{
-				syncState.recordFailure("Clan changed while loading details");
 				return;
 			}
 
 			WomClanData updated = apiClient.fetchClanHistory(latest.getGroupId(), latest);
-			currentData = updated;
 			WomClanCache.CachedClan cached = apiClient.loadCachedClanData(latest.getGroupId());
-			historyCachedAtMs = cached == null ? 0 : cached.getHistoryCachedAtMs();
-			syncState.recordSuccess(System.currentTimeMillis());
-			onPanel(p -> p.updateClanData(updated));
+			synchronized (dataLock)
+			{
+				if (!syncState.isCurrent(generation))
+				{
+					return;
+				}
+				historyCachedAtMs = cached == null ? 0 : cached.getHistoryCachedAtMs();
+				replaceData(generation, data -> updated.withWeeklyGains(data.getWeeklyGains()));
+			}
 		}
-		catch (IOException e)
+		catch (IOException | RuntimeException e)
 		{
-			log.warn("WOM Clan Stats: failed to fetch clan details: {}", e.getMessage());
-			syncState.recordFailure(e.getMessage());
-			onPanel(p -> p.showError(e.getMessage()));
+			log.warn("WOM Clan Stats: failed to fetch clan details: {}", e.toString());
+			replaceData(generation, data -> data.withHistoryFailure(describe(e)));
 		}
 		finally
 		{
+			// Optional feeds say nothing about how fresh the member list is.
+			syncState.release();
 			applyAndPersistRateLimit();
 		}
+	}
+
+	private void fetchGainsAndUpdate(int generation)
+	{
+		try
+		{
+			WomClanData latest = currentData;
+			if (latest == null || !syncState.isCurrent(generation))
+			{
+				return;
+			}
+
+			WomGains gains = apiClient.fetchWeeklyGains(latest.getGroupId());
+			replaceData(generation, data -> data.withWeeklyGains(gains));
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("WOM Clan Stats: failed to fetch weekly gains: {}", e.toString());
+			replaceData(generation, data -> data.withWeeklyGains(data.getWeeklyGains().afterFailure(describe(e))));
+		}
+		finally
+		{
+			gainsPending.compareAndSet(generation, -1);
+			applyAndPersistRateLimit();
+		}
+	}
+
+	/** Applies a change to the loaded data and redraws, unless the group has changed since. */
+	private void replaceData(int generation, UnaryOperator<WomClanData> change)
+	{
+		synchronized (dataLock)
+		{
+			if (!syncState.isCurrent(generation) || currentData == null)
+			{
+				return;
+			}
+			currentData = change.apply(currentData);
+		}
+		onPanel(p ->
+		{
+			WomClanData data = currentData;
+			if (syncState.isCurrent(generation) && data != null)
+			{
+				p.updateClanData(data);
+			}
+		});
+	}
+
+	private static String describe(Exception e)
+	{
+		return e.getMessage() == null ? "Unexpected error" : e.getMessage();
 	}
 
 	private void restoreCachedData()

@@ -10,9 +10,9 @@ import static org.junit.Assert.assertEquals;
 
 public class WomMemberSortTest
 {
-	private static final WomMember ALPHA = new WomMember("Alpha", "member", 300, 1.0, 30.0);
-	private static final WomMember BRAVO = new WomMember("bravo", "member", 100, 3.0, 20.0);
-	private static final WomMember CHARLIE = new WomMember("Charlie", "member", 200, 2.0, 10.0);
+	private static final WomMember ALPHA = new WomMember("Alpha", "member", 300, 1.0, 30.0, "alpha");
+	private static final WomMember BRAVO = new WomMember("bravo", "member", 100, 3.0, 20.0, "bravo");
+	private static final WomMember CHARLIE = new WomMember("Charlie", "member", 200, 2.0, 10.0, "charlie");
 
 	private static List<String> names(List<WomMember> members)
 	{
@@ -43,8 +43,8 @@ public class WomMemberSortTest
 	@Test
 	public void tiesBreakByNameSoOrderIsStableAcrossRefreshes()
 	{
-		WomMember zulu = new WomMember("Zulu", "member", 500, 0.0, 0.0);
-		WomMember delta = new WomMember("Delta", "member", 500, 0.0, 0.0);
+		WomMember zulu = new WomMember("Zulu", "member", 500, 0.0, 0.0, "zulu");
+		WomMember delta = new WomMember("Delta", "member", 500, 0.0, 0.0, "delta");
 
 		assertEquals(Arrays.asList("Delta", "Zulu"), names(WomMemberSort.TOTAL_XP.sort(Arrays.asList(zulu, delta))));
 		assertEquals(Arrays.asList("Delta", "Zulu"), names(WomMemberSort.TOTAL_XP.sort(Arrays.asList(delta, zulu))));

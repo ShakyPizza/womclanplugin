@@ -49,4 +49,20 @@ public class WomClanCacheTest
 		assertFalse(cached.historyNeedsRefresh(2_000 + WomClanCache.HISTORY_MAX_AGE_MS - 1));
 		assertTrue(cached.historyNeedsRefresh(2_000 + WomClanCache.HISTORY_MAX_AGE_MS));
 	}
+
+	@Test
+	public void anUnreadableFeedDoesNotDiscardTheRestOfTheCache() throws Exception
+	{
+		WomClanCache cache = new WomClanCache(temporaryFolder.newFolder().toPath(), new Gson());
+		cache.storeGroup(GROUP_ID, GROUP_JSON, 1_000);
+		cache.storeAchievements(GROUP_ID, "{\"oops\":true}", 2_000);
+		cache.storeActivity(GROUP_ID, "[]", 2_100);
+		cache.storeNameChanges(GROUP_ID, "[]", 2_200);
+
+		WomClanCache.CachedClan cached = cache.load(GROUP_ID);
+
+		assertEquals(1, cached.getData().getMembers().size());
+		assertEquals(WomHistory.Status.PENDING, cached.getData().getAchievements().getStatus());
+		assertTrue(cached.historyNeedsRefresh(2_201));
+	}
 }

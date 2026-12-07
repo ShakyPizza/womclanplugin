@@ -233,6 +233,30 @@ final class WomFormat
 	}
 
 	/**
+	 * Explains the weekly gains feed in one line. It states the fetch time because a week's
+	 * leaderboard restored from cache can be well out of date.
+	 *
+	 * @param activeMembers members with any gain
+	 */
+	static String gainsStatus(WomGains gains, int activeMembers, long nowMs)
+	{
+		switch (gains.getHistory().getStatus())
+		{
+			case UNAVAILABLE:
+				return "Could not load weekly gains. Reopen this tab to try again.";
+			case LOADED:
+				String summary = activeMembers == 0
+					? "No gains recorded in the past 7 days"
+					: integer(activeMembers) + (activeMembers == 1 ? " member" : " members")
+						+ " gained in the past 7 days";
+				return (gains.getHistory().isStale() ? "Couldn't refresh · " : "")
+					+ summary + " · updated " + since(gains.getFetchedAtMs(), nowMs);
+			default:
+				return "Loading weekly gains…";
+		}
+	}
+
+	/**
 	 * The label for a manual refresh control. The wait goes on the control itself because Swing
 	 * hides tooltips on disabled components, and an enabled-looking button that refuses to refresh
 	 * is worse than a labelled wait.

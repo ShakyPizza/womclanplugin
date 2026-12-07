@@ -147,4 +147,21 @@ public class WomSyncStateTest
 		assertEquals(WomSyncState.Outcome.CACHED, status.getOutcome());
 		assertEquals(T0, status.getLastSuccessMs());
 	}
+
+	@Test
+	public void resultsForAPreviousGroupAreDiscarded()
+	{
+		WomSyncState state = new WomSyncState();
+		assertTrue(state.beginAutoFetch(T0));
+		int started = state.generation();
+
+		state.reset();
+
+		assertFalse(state.recordSuccess(started, T0));
+		assertEquals(WomSyncState.Outcome.NEVER, state.snapshot(T0).getOutcome());
+		assertTrue("the orphaned fetch must free the gate", state.beginAutoFetch(T0));
+		assertFalse(state.recordFailure(started, "boom"));
+		assertEquals(WomSyncState.Outcome.NEVER, state.snapshot(T0).getOutcome());
+		assertTrue(state.recordSuccess(state.generation(), T0));
+	}
 }

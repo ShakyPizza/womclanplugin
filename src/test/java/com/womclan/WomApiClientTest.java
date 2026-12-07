@@ -15,9 +15,11 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class WomApiClientTest
 {
@@ -53,6 +55,106 @@ public class WomApiClientTest
 		assertEquals(20, client.rateLimitStatus().getLimit());
 		assertEquals(19, client.rateLimitStatus().getRemaining());
 		assertTrue(client.rateLimitStatus().getResetAtMs() > System.currentTimeMillis());
+	}
+
+	private static final String GOOD_GROUP = "{\"name\":\"Good Clan\",\"memberships\":["
+		+ "{\"player\":{\"username\":\"alpha\",\"exp\":42}}]}";
+
+	/** Answers every request with whatever body the test has set. */
+	private static OkHttpClient respondingWith(AtomicReference<String> body)
+	{
+		return new OkHttpClient.Builder().addInterceptor(chain -> new Response.Builder()
+			.request(chain.request())
+			.protocol(Protocol.HTTP_1_1)
+			.code(200)
+			.message("OK")
+			.body(ResponseBody.create(MediaType.parse("application/json"), body.get()))
+			.build()).build();
+	}
+
+	@Test
+	public void unreadableGroupResponsesNeverReplaceTheCache() throws Exception
+	{
+		AtomicReference<String> body = new AtomicReference<>(GOOD_GROUP);
+		WomClanCache cache = new WomClanCache(temporaryFolder.newFolder().toPath(), new Gson());
+		WomApiClient client = new WomApiClient(respondingWith(body), cache);
+		client.fetchClanData(2300);
+
+		String[] bad = {"<html>Bad gateway</html>", "{\"name\":", "[]", "{}", "{\"message\":\"Group not found.\"}",
+			"{\"memberships\":[1]}", "{\"memberships\":[],\"memberCount\":\"many\"}", ""};
+		for (String response : bad)
+		{
+			body.set(response);
+			try
+			{
+				client.fetchClanData(2300);
+				fail("accepted " + response);
+			}
+			catch (IOException expected)
+			{
+				// An IOException, not an unchecked parser error, so the plugin can report it.
+			}
+			assertEquals(response, "Good Clan", cache.load(2300).getData().getInfo().getName());
+		}
+	}
+
+	@Test
+	public void failedHistoryRefreshKeepsEarlierEntries() throws Exception
+	{
+		AtomicReference<String> body = new AtomicReference<>(GOOD_GROUP);
+		WomClanCache cache = new WomClanCache(temporaryFolder.newFolder().toPath(), new Gson());
+		WomApiClient client = new WomApiClient(respondingWith(body), cache);
+		WomClanData overview = client.fetchClanData(2300);
+
+		body.set("[{\"type\":\"joined\",\"player\":{\"username\":\"alpha\"}}]");
+		WomClanData loaded = client.fetchClanHistory(2300, overview);
+		body.set("not json");
+		WomClanData failed = client.fetchClanHistory(2300, loaded);
+
+		assertTrue(failed.getActivity().isStale());
+		assertEquals(1, failed.getActivity().getEntries().size());
+		assertEquals(1, cache.load(2300).getData().getActivity().getEntries().size());
+		assertEquals(WomHistory.Status.UNAVAILABLE,
+			client.fetchClanHistory(2300, overview).getActivity().getStatus());
+	}
+
+	@Test
+	public void parseGainsReadsOnlyTheThreeMeasuresShown() throws IOException
+	{
+		String json = "[{\"player\":{\"username\":\"alpha one\",\"displayName\":\"Alpha One\"},\"data\":["
+			+ "{\"metric\":\"overall\",\"gained\":5332},"
+			+ "{\"metric\":\"attack\",\"gained\":99},"
+			+ "{\"metric\":\"ehp\",\"gained\":1.25},"
+			+ "{\"metric\":\"ehb\",\"gained\":-1}]}]";
+
+		List<WomGain> gains = WomApiClient.parseGains(json);
+
+		assertEquals(1, gains.size());
+		assertEquals(new WomGain("alpha one", "Alpha One", 5332, 1.25, 0.0), gains.get(0));
+	}
+
+	@Test
+	public void weeklyGainsSurviveARestartAndABadRefresh() throws Exception
+	{
+		AtomicReference<String> body = new AtomicReference<>(GOOD_GROUP);
+		WomClanCache cache = new WomClanCache(temporaryFolder.newFolder().toPath(), new Gson());
+		WomApiClient client = new WomApiClient(respondingWith(body), cache);
+		client.fetchClanData(2300);
+
+		body.set("[{\"player\":{\"username\":\"alpha\"},\"data\":[{\"metric\":\"overall\",\"gained\":7}]}]");
+		WomGains fetched = client.fetchWeeklyGains(2300);
+		body.set("[{\"player\":{\"username\":\"alpha\"}}]");
+		try
+		{
+			client.fetchWeeklyGains(2300);
+			fail("accepted gains without metrics");
+		}
+		catch (IOException expected)
+		{
+			// The cache must still hold the earlier result.
+		}
+
+		assertEquals(fetched, cache.load(2300).getData().getWeeklyGains());
 	}
 
 	@Test

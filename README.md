@@ -2,7 +2,7 @@
 
 WOM Clan Stats brings your Wise Old Man group into RuneLite so you can keep an eye on clan members without leaving the client.
 
-It adds a RuneLite sidebar panel with your clan summary, a searchable member list, manual syncing, automatic refreshes, and an optional larger window for sortable tables and recent activity.
+It adds a RuneLite sidebar panel with your clan summary, a searchable member list, manual syncing, automatic refreshes, and an optional larger window with weekly gains, sortable tables and recent activity.
 
 ## Overview
 
@@ -13,6 +13,8 @@ It adds a RuneLite sidebar panel with your clan summary, a searchable member lis
 - Automatic refresh every hour, if enabled
 - Persistent per-clan cache, so the last successful data is available immediately after restart
 - Larger `Clan Details` window for sortable member stats
+- Weekly gains leaderboard for XP, EHP and EHB, with a top 10 chart
+- Links to your clan and its players on Wise Old Man
 - Recent achievements, joins, leaves, and name changes in the expanded window
 
 ## Setup
@@ -37,7 +39,10 @@ At the top, you can:
 - See whether the plugin has synced recently
 
 Routine sidebar syncs make one WOM request for the clan and its members. The three recent-history
-feeds are loaded only when you open `Clan Details`, then cached separately for one hour.
+feeds are loaded only when you open `Clan Details`, then cached separately for one hour. Weekly
+gains are one more request, made only when you open their tab and cached for one hour.
+
+If a refresh fails, the last data that loaded successfully stays on screen.
 
 Below that, the clan summary shows:
 
@@ -47,6 +52,9 @@ Below that, the clan summary shows:
 - EHB
 
 The search bar filters the member list by player name. The list updates as you type.
+
+Click the clan name to open your clan on Wise Old Man. Double-click or right-click a member to
+open their profile.
 
 ## Expanded Window
 
@@ -62,6 +70,13 @@ The `Members` tab includes:
 - EHB
 
 You can sort the table columns and use the search field to filter members.
+
+The `Weekly Gains` tab ranks members by what they gained in the past 7 days. Choose XP, EHP or EHB
+to change the top 10 chart and the table order. Gains are measured between the updates Wise Old Man
+has recorded, so a player who has not been updated this week may be missing.
+
+Double-click or right-click a player in either tab to open their profile. `Open on Wise Old Man` in
+the window header opens your clan's page.
 
 The expanded window also includes tabs for recent achievements, recent group activity, and recent clan name changes.
 

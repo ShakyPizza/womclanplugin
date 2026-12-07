@@ -30,6 +30,8 @@ class WomSyncState
 	private int rateRemaining = -1;
 	private long rateResetAtMs;
 	private boolean fetching;
+	/** Bumped whenever the data being fetched for changes, which orphans requests in flight. */
+	private int generation;
 	private Outcome outcome = Outcome.NEVER;
 	private String errorMessage;
 
@@ -105,6 +107,50 @@ class WomSyncState
 		errorMessage = null;
 	}
 
+	/**
+	 * Completes a fetch started under {@code startedGeneration}.
+	 *
+	 * @return false when the result is superseded and must be discarded
+	 */
+	synchronized boolean recordSuccess(int startedGeneration, long now)
+	{
+		if (startedGeneration != generation)
+		{
+			fetching = false;
+			return false;
+		}
+		recordSuccess(now);
+		return true;
+	}
+
+	/** As {@link #recordSuccess(int, long)}: a superseded request's failure is not worth reporting. */
+	synchronized boolean recordFailure(int startedGeneration, String error)
+	{
+		if (startedGeneration != generation)
+		{
+			fetching = false;
+			return false;
+		}
+		recordFailure(error);
+		return true;
+	}
+
+	/** Ends a fetch without changing how fresh the clan data is said to be. */
+	synchronized void release()
+	{
+		fetching = false;
+	}
+
+	synchronized int generation()
+	{
+		return generation;
+	}
+
+	synchronized boolean isCurrent(int startedGeneration)
+	{
+		return startedGeneration == generation;
+	}
+
 	synchronized void recordFailure(String error)
 	{
 		fetching = false;
@@ -122,6 +168,7 @@ class WomSyncState
 	/** Forgets everything but the manual cooldown, which is a rate limit rather than group state. */
 	synchronized void reset()
 	{
+		generation++;
 		lastSuccessMs = 0;
 		outcome = Outcome.NEVER;
 		errorMessage = null;

@@ -1,6 +1,7 @@
 package com.womclan;
 
 import net.runelite.client.ui.FontManager;
+import net.runelite.client.util.LinkBrowser;
 
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
@@ -45,6 +46,13 @@ class WomExpandedWindow extends JFrame
 	private final HistoryTab achievementTab;
 	private final HistoryTab activityTab;
 	private final HistoryTab nameChangeTab;
+	private final WomGainsTab gainsTab = new WomGainsTab();
+	private final JTabbedPane tabs = new JTabbedPane();
+	private final JButton openGroupButton = new JButton(WomLinks.OPEN_LABEL);
+
+	/** Members behind the member table rows, in model order. */
+	private final List<WomMember> memberRows = new ArrayList<>();
+	private int groupId;
 
 	private final WomClanPlugin plugin;
 	private final JLabel clanLabel = new JLabel();
@@ -91,6 +99,8 @@ class WomExpandedWindow extends JFrame
 		memberTable.getColumnModel().getColumn(4).setCellRenderer(new DecimalRenderer());
 		memberTable.getColumnModel().getColumn(5).setCellRenderer(new DecimalRenderer());
 
+		WomLinks.installOnRows(memberTable, row -> memberRows.get(row).getUsername());
+
 		// Player search on every history tab: with up to HISTORY_LIMIT entries, finding one player's
 		// events by eye is a scan. Name changes match the old and new names too, since that is
 		// exactly what someone looking one up remembers.
@@ -98,13 +108,21 @@ class WomExpandedWindow extends JFrame
 		activityTab = new HistoryTab("activity entries", activityTableModel, -1, new int[]{1});
 		nameChangeTab = new HistoryTab("name changes", nameChangeTableModel, -1, new int[]{1, 2, 3});
 
-		JTabbedPane tabs = new JTabbedPane();
 		tabs.addTab("Members", buildMembersTab(memberTable));
+		tabs.addTab("Weekly Gains", gainsTab);
 		tabs.addTab("Achievements", achievementTab.build("Recent Achievements", 110, 150, 330));
 		tabs.addTab("Activity", activityTab.build("Recent Activity", 110, 200, 110, 130));
 		tabs.addTab("Name Changes", nameChangeTab.build("Recent Name Changes", 110, 150, 150, 150, 100));
 		add(buildHeader(), BorderLayout.NORTH);
 		add(tabs, BorderLayout.CENTER);
+		// Gains cost a request, so they are fetched only once someone looks.
+		tabs.addChangeListener(e ->
+		{
+			if (tabs.getSelectedComponent() == gainsTab)
+			{
+				plugin.requestGainsSync();
+			}
+		});
 
 		setClanData(null);
 
@@ -130,9 +148,14 @@ class WomExpandedWindow extends JFrame
 			return;
 		}
 
+		groupId = data.getGroupId();
+		gainsTab.setGains(data.getWeeklyGains());
+
 		memberTableModel.setRowCount(0);
 		List<WomMember> sortedMembers = new ArrayList<>(data.getMembers());
 		sortedMembers.sort(Comparator.comparingDouble(WomMember::getEhb).reversed());
+		memberRows.clear();
+		memberRows.addAll(sortedMembers);
 		for (int i = 0; i < sortedMembers.size(); i++)
 		{
 			WomMember m = sortedMembers.get(i);
@@ -196,8 +219,15 @@ class WomExpandedWindow extends JFrame
 		nameChangeTab.setHistory(nameChanges);
 	}
 
+	boolean isGainsSelected()
+	{
+		return tabs.getSelectedComponent() == gainsTab;
+	}
+
 	private void clearTables()
 	{
+		memberRows.clear();
+		gainsTab.setGains(WomGains.pending());
 		memberTableModel.setRowCount(0);
 		achievementTableModel.setRowCount(0);
 		activityTableModel.setRowCount(0);
@@ -226,16 +256,25 @@ class WomExpandedWindow extends JFrame
 			refreshSyncStatus();
 		});
 
+		openGroupButton.setFocusPainted(false);
+		openGroupButton.setToolTipText("Open this clan's Wise Old Man page in your browser");
+		openGroupButton.addActionListener(e -> LinkBrowser.browse(WomLinks.groupUrl(groupId)));
+
+		JPanel buttons = new JPanel(new GridLayout(1, 0, 6, 0));
+		buttons.add(openGroupButton);
+		buttons.add(refreshButton);
+
 		JPanel header = new JPanel(new BorderLayout(8, 0));
 		header.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
 		header.add(clanLabel, BorderLayout.WEST);
 		header.add(syncLabel, BorderLayout.CENTER);
-		header.add(refreshButton, BorderLayout.EAST);
+		header.add(buttons, BorderLayout.EAST);
 		return header;
 	}
 
 	private void updateHeader(WomClanInfo info)
 	{
+		openGroupButton.setEnabled(info != null);
 		if (info == null)
 		{
 			setTitle(WINDOW_TITLE);
@@ -253,6 +292,7 @@ class WomExpandedWindow extends JFrame
 	{
 		WomSyncStatus status = plugin.syncStatus();
 		long now = System.currentTimeMillis();
+		gainsTab.refreshStatus();
 		syncLabel.setText(WomFormat.syncSummary(status, hasData, now));
 		String freshness = status.hasSucceeded()
 			? "Last successful data: " + WomFormat.timestamp(status.getLastSuccessMs())
@@ -311,9 +351,17 @@ class WomExpandedWindow extends JFrame
 
 		memberStatusLabel.setBorder(BorderFactory.createEmptyBorder(4, 8, 6, 8));
 
+		JLabel linkHint = new JLabel("Double-click a player to open their Wise Old Man profile");
+		linkHint.setBorder(BorderFactory.createEmptyBorder(4, 8, 6, 8));
+		linkHint.setEnabled(false);
+
+		JPanel statusRow = new JPanel(new BorderLayout());
+		statusRow.add(memberStatusLabel, BorderLayout.WEST);
+		statusRow.add(linkHint, BorderLayout.EAST);
+
 		JPanel heading = new JPanel(new BorderLayout(0, 0));
 		heading.add(searchRow, BorderLayout.NORTH);
-		heading.add(memberStatusLabel, BorderLayout.SOUTH);
+		heading.add(statusRow, BorderLayout.SOUTH);
 
 		JPanel panel = new JPanel(new BorderLayout(0, 0));
 		panel.add(heading, BorderLayout.NORTH);
@@ -350,6 +398,7 @@ class WomExpandedWindow extends JFrame
 		private final JButton clearButton = new JButton("Clear");
 
 		private WomHistory.Status status = WomHistory.Status.PENDING;
+		private boolean stale;
 
 		HistoryTab(String noun, DefaultTableModel model, int detailColumn, int[] searchColumns)
 		{
@@ -419,6 +468,7 @@ class WomExpandedWindow extends JFrame
 		void setHistory(WomHistory<?> history)
 		{
 			status = history.getStatus();
+			stale = history.isStale();
 			statusLabel.setToolTipText(history.getError());
 			updateStatus();
 		}
@@ -435,7 +485,7 @@ class WomExpandedWindow extends JFrame
 
 		private void updateStatus()
 		{
-			statusLabel.setText(WomFormat.historyStatus(
+			statusLabel.setText((stale ? "Couldn't refresh · " : "") + WomFormat.historyStatus(
 				status, model.getRowCount(), sorter.getViewRowCount(), searchField.getText().trim(), noun));
 		}
 	}
@@ -559,7 +609,7 @@ class WomExpandedWindow extends JFrame
 	 * explains the row it is hovering over — the full cell text when the column is too narrow to
 	 * show it, plus an optional detail held in a hidden model column.
 	 */
-	private static class WomTable extends JTable
+	static class WomTable extends JTable
 	{
 		private static final int ROW_PADDING = 6;
 		private static final Border CELL_PADDING = BorderFactory.createEmptyBorder(0, 6, 0, 6);
@@ -698,7 +748,7 @@ class WomExpandedWindow extends JFrame
 		}
 	}
 
-	private static class IntegerRenderer extends DefaultTableCellRenderer
+	static class IntegerRenderer extends DefaultTableCellRenderer
 	{
 		IntegerRenderer()
 		{
@@ -733,7 +783,7 @@ class WomExpandedWindow extends JFrame
 	 * Renders EHP and EHB at a fixed two decimal places. The model still holds the Double, so the
 	 * column continues to sort numerically rather than by the formatted text.
 	 */
-	private static class DecimalRenderer extends DefaultTableCellRenderer
+	static class DecimalRenderer extends DefaultTableCellRenderer
 	{
 		private static final NumberFormat DECIMAL_FORMAT = NumberFormat.getNumberInstance(Locale.US);
 

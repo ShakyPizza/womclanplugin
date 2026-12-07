@@ -36,7 +36,9 @@ class WomMemberPanel extends JPanel
 		roleLabel.setFont(FontManager.getRunescapeSmallFont());
 		roleLabel.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
 
-		setToolTipText(member.getDisplayName() + " — " + WomFormat.role(member.getRole()));
+		setToolTipText("<html>" + member.getDisplayName() + " — " + WomFormat.role(member.getRole())
+			+ "<br><i>Double-click to open on Wise Old Man</i></html>");
+		WomLinks.install(this, e -> WomLinks.playerUrl(member.getUsername()));
 
 		if (fitsOnOneLine(nameLabel, roleLabel))
 		{

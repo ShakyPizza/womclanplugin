@@ -10,9 +10,13 @@ import javax.swing.border.EmptyBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import java.awt.*;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.awt.font.TextAttribute;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Main sidebar panel for the WOM Clan Stats plugin.
@@ -24,7 +28,7 @@ class WomClanPanel extends PluginPanel
 	private static final String CLAN_CARD = "clan";
 	private static final String WOM_GROUPS_URL = "https://wiseoldman.net/groups";
 	private static final String DETAILS_TOOLTIP =
-		"Open the full member, achievement, activity and name-change tables in a separate window";
+		"Open members, weekly gains, achievements, activity and name changes in a separate window";
 	/** Width hint for wrapped HTML text: without it a label reports a single-line preferred size. */
 	private static final String WRAP_STYLE = "<html><body style='width:160px'>";
 	private static final WomMemberSort DEFAULT_SORT = WomMemberSort.TOTAL_XP;
@@ -110,6 +114,8 @@ class WomClanPanel extends PluginPanel
 		clanNameLabel = new JLabel("Clan");
 		clanNameLabel.setFont(FontManager.getRunescapeBoldFont());
 		clanNameLabel.setForeground(Color.YELLOW);
+
+		installGroupLink();
 
 		memberCountLabel = createClanStatLabel();
 		memberCountLabel.setHorizontalAlignment(SwingConstants.RIGHT);
@@ -376,6 +382,39 @@ class WomClanPanel extends PluginPanel
 		}
 	}
 
+	/** Makes the clan's name a link to its page, underlined on hover to say that it is one. */
+	private void installGroupLink()
+	{
+		Font plain = clanNameLabel.getFont();
+		Font underlined = plain.deriveFont(Map.of(TextAttribute.UNDERLINE, TextAttribute.UNDERLINE_ON));
+		clanNameLabel.addMouseListener(new MouseAdapter()
+		{
+			@Override
+			public void mouseEntered(MouseEvent e)
+			{
+				if (currentData != null)
+				{
+					clanNameLabel.setFont(underlined);
+				}
+			}
+
+			@Override
+			public void mouseExited(MouseEvent e)
+			{
+				clanNameLabel.setFont(plain);
+			}
+
+			@Override
+			public void mouseClicked(MouseEvent e)
+			{
+				if (currentData != null && SwingUtilities.isLeftMouseButton(e))
+				{
+					LinkBrowser.browse(WomLinks.groupUrl(currentData.getGroupId()));
+				}
+			}
+		});
+	}
+
 	// ── Sync button handler ────────────────────────────────────────────────────
 
 	private void styleHeaderButton(JButton button)
@@ -502,6 +541,11 @@ class WomClanPanel extends PluginPanel
 		return expandedWindow != null && expandedWindow.isVisible();
 	}
 
+	boolean isGainsVisible()
+	{
+		return isDetailsVisible() && expandedWindow.isGainsSelected();
+	}
+
 	// ── Private helpers ────────────────────────────────────────────────────────
 
 	private void openExpandedWindow()
@@ -515,6 +559,10 @@ class WomClanPanel extends PluginPanel
 		expandedWindow.setVisible(true);
 		expandedWindow.toFront();
 		plugin.requestHistorySync();
+		if (expandedWindow.isGainsSelected())
+		{
+			plugin.requestGainsSync();
+		}
 	}
 
 	/** Applies the selected ordering and the search filter, in that order, and redraws the list. */
@@ -548,6 +596,7 @@ class WomClanPanel extends PluginPanel
 		{
 			clanNameLabel.setText("Clan");
 			clanNameLabel.setToolTipText(null);
+			clanNameLabel.setCursor(Cursor.getDefaultCursor());
 			clanChatLabel.setText("No clan data loaded");
 			memberCountLabel.setText("");
 			setStat(totalXpLabel, "XP", "-", null);
@@ -557,7 +606,8 @@ class WomClanPanel extends PluginPanel
 		}
 
 		clanNameLabel.setText(info.getName());
-		clanNameLabel.setToolTipText(info.getName());
+		clanNameLabel.setToolTipText("Open " + info.getName() + " on Wise Old Man");
+		clanNameLabel.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
 		memberCountLabel.setText(WomFormat.memberCount(info.getMemberCount(), info.getMemberCount(), ""));
 		clanChatLabel.setText(info.getClanChat().isEmpty() ? "Clan chat: -" : "Clan chat: " + info.getClanChat());
 		setStat(totalXpLabel, "XP", WomFormat.abbreviate(info.getTotalXp()), WomFormat.integer(info.getTotalXp()));
