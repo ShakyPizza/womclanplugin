@@ -51,6 +51,18 @@ enum WomGainMetric
 		return ranked;
 	}
 
+	String leaderboard(List<WomGain> ranked)
+	{
+		StringBuilder text = new StringBuilder("Weekly ").append(label).append("\n```");
+		for (int i = 0; i < Math.min(WomGainsChart.BARS, ranked.size()); i++)
+		{
+			WomGain gain = ranked.get(i);
+			String amount = this == XP ? WomFormat.integer(gain.getXp()) : shortValue(gain);
+			text.append(String.format(Locale.US, "\n%2d. %-12s %15s", i + 1, gain.getDisplayName(), amount));
+		}
+		return text.append("\n```").toString();
+	}
+
 	/** Compact form for the chart, where the exact figure is a hover away. */
 	String shortValue(WomGain gain)
 	{

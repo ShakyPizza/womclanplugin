@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -232,13 +233,27 @@ final class WomFormat
 		}
 	}
 
+	static String weeklyTotals(List<WomGain> entries)
+	{
+		long xp = 0;
+		double ehp = 0;
+		double ehb = 0;
+		for (WomGain gain : entries)
+		{
+			xp += gain.getXp();
+			ehp += gain.getEhp();
+			ehb += gain.getEhb();
+		}
+		return String.format(Locale.US, "Recorded clan gains · %s XP · %,.2f EHP · %,.2f EHB", abbreviate(xp), ehp, ehb);
+	}
+
 	/**
 	 * Explains the weekly gains feed in one line. It states the fetch time because a week's
 	 * leaderboard restored from cache can be well out of date.
 	 *
 	 * @param activeMembers members with any gain
 	 */
-	static String gainsStatus(WomGains gains, int activeMembers, long nowMs)
+	static String gainsStatus(WomGains gains, int activeMembers, int visible, String query, long nowMs)
 	{
 		switch (gains.getHistory().getStatus())
 		{
@@ -249,6 +264,10 @@ final class WomFormat
 					? "No gains recorded in the past 7 days"
 					: integer(activeMembers) + (activeMembers == 1 ? " member" : " members")
 						+ " gained in the past 7 days";
+				if (!query.isEmpty() && activeMembers > 0)
+				{
+					summary = memberCount(visible, activeMembers, query);
+				}
 				return (gains.getHistory().isStale() ? "Couldn't refresh · " : "")
 					+ summary + " · updated " + since(gains.getFetchedAtMs(), nowMs);
 			default:

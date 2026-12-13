@@ -75,6 +75,10 @@ The `Weekly Gains` tab ranks members by what they gained in the past 7 days. Cho
 to change the top 10 chart and the table order. Gains are measured between the updates Wise Old Man
 has recorded, so a player who has not been updated this week may be missing.
 
+The clan totals include all gains recorded by Wise Old Man for the week. Searching filters only
+the table and shows how many members match. Use `Copy top 10` to copy the chart's leaderboard
+for Discord. The selected metric determines the ranking even if you sort or filter the table.
+
 Double-click or right-click a player in either tab to open their profile. `Open on Wise Old Man` in
 the window header opens your clan's page.
 

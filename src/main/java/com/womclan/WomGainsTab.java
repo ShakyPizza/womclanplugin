@@ -8,6 +8,7 @@ import javax.swing.event.DocumentListener;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.table.TableRowSorter;
 import java.awt.*;
+import java.awt.datatransfer.StringSelection;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -34,6 +35,9 @@ class WomGainsTab extends JPanel
 	private final JComboBox<WomGainMetric> metricCombo = new JComboBox<>(WomGainMetric.values());
 	private final JTextField searchField = new JTextField(14);
 	private final JButton clearButton = new JButton("Clear");
+	private final JLabel totalsLabel = new JLabel();
+	private final JButton copyButton = new JButton("Copy top 10");
+	private String leaderboard;
 	private final JLabel statusLabel = new JLabel();
 
 	private WomGains gains = WomGains.pending();
@@ -45,6 +49,7 @@ class WomGainsTab extends JPanel
 		super(new BorderLayout(0, 0));
 
 		table.setRowSorter(sorter);
+		installRankSort(sorter);
 		table.getColumnModel().getColumn(RANK_COLUMN).setPreferredWidth(60);
 		table.getColumnModel().getColumn(RANK_COLUMN).setMaxWidth(80);
 		table.getColumnModel().getColumn(NAME_COLUMN).setPreferredWidth(220);
@@ -85,7 +90,14 @@ class WomGainsTab extends JPanel
 		JPanel heading = new JPanel(new BorderLayout(0, 4));
 		heading.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
 		heading.add(controls, BorderLayout.NORTH);
-		heading.add(statusLabel, BorderLayout.SOUTH);
+		heading.add(statusLabel, BorderLayout.CENTER);
+
+		copyButton.setToolTipText("Copy the clan leaderboard for Discord, ignoring table filters and sorting");
+		copyButton.addActionListener(e -> copyLeaderboard());
+		JPanel summary = new JPanel(new BorderLayout(6, 0));
+		summary.add(totalsLabel, BorderLayout.CENTER);
+		summary.add(copyButton, BorderLayout.EAST);
+		heading.add(summary, BorderLayout.SOUTH);
 
 		JScrollPane tableScroll = new JScrollPane(table);
 		tableScroll.setMinimumSize(new Dimension(0, MIN_TABLE_HEIGHT));
@@ -99,6 +111,42 @@ class WomGainsTab extends JPanel
 
 		statusLabel.setToolTipText(COVERAGE_NOTE);
 		rebuild(true);
+	}
+
+	static void installRankSort(TableRowSorter<DefaultTableModel> sorter)
+	{
+		sorter.setComparator(RANK_COLUMN, (Integer a, Integer b) ->
+		{
+			int order = Integer.compare(a, b);
+			if (a == UNRANKED || b == UNRANKED)
+			{
+				// Swing reverses the comparator for descending keys. Keep dashes last either way.
+				for (RowSorter.SortKey key : sorter.getSortKeys())
+				{
+					if (key.getColumn() == RANK_COLUMN && key.getSortOrder() == SortOrder.DESCENDING)
+					{
+						return -order;
+					}
+				}
+			}
+			return order;
+		});
+	}
+
+	private void copyLeaderboard()
+	{
+		try
+		{
+			Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(leaderboard), null);
+			copyButton.setText("Copied!");
+			Timer reset = new Timer(1500, e -> copyButton.setText("Copy top 10"));
+			reset.setRepeats(false);
+			reset.start();
+		}
+		catch (IllegalStateException | SecurityException ex)
+		{
+			JOptionPane.showMessageDialog(this, "Could not access the clipboard. Please try again.");
+		}
 	}
 
 	void setGains(WomGains updated)
@@ -121,7 +169,8 @@ class WomGainsTab extends JPanel
 	/** Keeps the "updated N mins ago" line honest while the window sits open. */
 	void refreshStatus()
 	{
-		statusLabel.setText(WomFormat.gainsStatus(gains, rows.size(), System.currentTimeMillis()));
+		statusLabel.setText(WomFormat.gainsStatus(gains, rows.size(), sorter.getViewRowCount(),
+			searchField.getText().trim(), System.currentTimeMillis()));
 	}
 
 	private WomGainMetric metric()
@@ -170,8 +219,10 @@ class WomGainsTab extends JPanel
 		}
 
 		chart.setData(ranked, metric, emptyChartMessage(metric));
+		totalsLabel.setText(all.isEmpty() ? "" : WomFormat.weeklyTotals(all));
+		leaderboard = metric.leaderboard(ranked);
+		copyButton.setEnabled(!ranked.isEmpty());
 		applyFilter();
-		refreshStatus();
 	}
 
 	private String emptyChartMessage(WomGainMetric metric)
@@ -194,6 +245,7 @@ class WomGainsTab extends JPanel
 		sorter.setRowFilter(query.isEmpty()
 			? null
 			: RowFilter.regexFilter("(?i)" + Pattern.quote(query), NAME_COLUMN));
+		refreshStatus();
 	}
 
 	private static class RankRenderer extends WomExpandedWindow.IntegerRenderer
